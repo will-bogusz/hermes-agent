@@ -524,8 +524,8 @@ def _codex_refresh_failure_error(response: httpx.Response) -> AuthError:
             message = f"{message} ({code})"
         code = "codex_refresh_failed"
     error = _codex_err(message, code, relogin=relogin_required)
-    # A 5xx is the token endpoint failing, not a verdict on the grant: a later refresh can succeed.
-    error.retryable = response.status_code >= 500 and not relogin_required
+    # An edge challenge (403) or endpoint outage (5xx) can clear on a later refresh.
+    error.retryable = (response.status_code == 403 or response.status_code >= 500) and not relogin_required
     return error
 
 
@@ -747,8 +747,12 @@ def resolve_codex_runtime_credentials(
             reset_at = pool_rate_limit.get("reset_at")
             in_future = isinstance(reset_at, (int, float)) and reset_at > time.time()
             raise _codex_quota_exhausted_error(int(reset_at - time.time()) if in_future else None)
-        if read_error is not None:
-            raise read_error
+        # Desktop calls this resolver directly while a pool-only login waits to retry.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+
+        error = refresh_unavailable_error("openai-codex") or read_error
+        if error is not None:
+            raise error
         raise _codex_err(_NO_CREDENTIALS_MSG.format(relogin=_codex_relogin_command()),
                          "codex_auth_missing", relogin=True)
     tokens = dict(data["tokens"])
